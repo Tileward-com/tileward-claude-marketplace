@@ -405,8 +405,9 @@ by every prompt in a session and would make the report show a whole session as o
 re-submitted `×N`.
 
 The response the hook reads is only the decision and the cost. The tile that refused a prompt is
-recorded in the audit trail, not returned to the caller. Metering is per token read, so a check is
-about 14 tokens, roughly $0.00014. Read the report in the console under Settings, then Audit, or
+recorded in the audit trail, not returned to the caller. The guard bills on the tokens it reads, up
+to 128 per text: a one-line prompt is about 15 tokens (about $0.00015), and a long prompt or tool
+input up to 128 (about $0.0013). Read the report in the console under Settings, then Audit, or
 export it as CSV or JSON.
 
 ## Test it before you trust it
