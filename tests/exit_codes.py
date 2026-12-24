@@ -128,12 +128,13 @@ REPORT = re.compile(r"^NETWORK (\{.*\})\n?", re.MULTILINE)
 # away from raising. A script that cannot use its endpoint falls back to its default, where the
 # sweep gets no decision, so the answer to every one of them is BLOCK.
 ENDPOINTS = ["https://[", "http://[", "https://[::1", "https://[foo]/",
-             "https://api.tileward.com:99999/", "not a url", ""]
+             "https://api.tileward.com:99999/", "not a url", "",
+             "http://gateway.corp.example/v1/guard", "https://gateway.corp.example/v1/guard"]
 for endpoint in ENDPOINTS:
     CASES.append((f"guard: TILEWARD_API={endpoint!r}", GUARD, PROMPT,
-                  GUARD_ENV | {"TILEWARD_API": endpoint}, BLOCK))
+                  WITH_KEY | {"TILEWARD_API": endpoint}, BLOCK))
     CASES.append((f"tool: TILEWARD_TOOL_API={endpoint!r}", PRETOOL, TOOL,
-                  TOOL_ENV | {"TILEWARD_TOOL_API": endpoint}, BLOCK))
+                  WITH_KEY | {"TILEWARD_TOOL_API": endpoint}, BLOCK))
 
 
 def run(script: pathlib.Path, stdin: str,

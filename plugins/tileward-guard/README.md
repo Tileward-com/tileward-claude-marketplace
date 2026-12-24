@@ -50,7 +50,8 @@ close.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TILEWARD_API_KEY` | required | The key whose bound policy decides. Unset means every prompt is blocked. |
-| `TILEWARD_API` | `https://api.tileward.com/v1/guard` | Prompt endpoint (UserPromptSubmit). |
+| `TILEWARD_API` | `https://api.tileward.com/v1/guard` | Prompt endpoint (UserPromptSubmit). Must be `https`, except to a loopback address, and its host must be in `TILEWARD_ALLOWED_HOSTS`. A host that is not listed is refused, never replaced. |
+| `TILEWARD_ALLOWED_HOSTS` | `api.tileward.com` | Host names your organization allows, comma-separated, with no scheme or port. Once set it replaces the default. Set it with `TILEWARD_API` in managed settings; the [integration guide](../../README.md#point-the-guard-at-your-own-gateway) has the steps. |
 | `TILEWARD_TIMEOUT` | `5` | Seconds, greater than 0 and at most 14, so it always lands below the hook's own 15s timeout. Empty, unparseable or out of range falls back to the default rather than raising. |
 | `TILEWARD_FAIL_OPEN` | `0` | `1` allows a prompt when Tileward cannot be reached. |
 | `TILEWARD_ACTOR` | the OS username | Who to attribute this machine's checks to in the audit report. `-` sends nothing. |

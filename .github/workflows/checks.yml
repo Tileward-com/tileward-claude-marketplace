@@ -63,6 +63,7 @@ jobs:
             echo "== $py"
             "$py" -m compileall -q plugins/tileward-guard/hooks || status=1
             "$py" tests/exit_codes.py || status=1
+            "$py" tests/gateway_allowlist.py || status=1
           done
           exit "$status"
 
@@ -71,10 +72,10 @@ jobs:
         run: ruff check --select=S,F,E,W,UP,I --ignore=E501,S310,S603 .
       - name: bandit (SAST)
         if: ${{ !cancelled() }}
-        run: bandit -r plugins/tileward-guard/hooks/ tests/exit_codes.py tests/manifest_schema.py -c bandit.yaml
+        run: bandit -r plugins/tileward-guard/hooks/ tests/exit_codes.py tests/gateway_allowlist.py tests/manifest_schema.py -c bandit.yaml
       - name: mypy (static type checking)
         if: ${{ !cancelled() }}
-        run: mypy plugins/tileward-guard/hooks/ tests/exit_codes.py tests/manifest_schema.py
+        run: mypy plugins/tileward-guard/hooks/ tests/exit_codes.py tests/gateway_allowlist.py tests/manifest_schema.py
 
       # A marketplace.json that does not parse breaks `plugin marketplace add` for everyone who
       # has already installed from here, not just new installs. It is the cheapest possible check
