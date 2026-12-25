@@ -288,10 +288,64 @@ yet](#tool-call-governance-is-not-available-yet).
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TILEWARD_API_KEY` | required | The key whose bound policy decides. Unset means every prompt is blocked. |
-| `TILEWARD_API` | `https://api.tileward.com/v1/guard` | Prompt endpoint, used by the UserPromptSubmit hook. |
+| `TILEWARD_API` | `https://api.tileward.com/v1/guard` | Prompt endpoint, used by the UserPromptSubmit hook. Must be `https`, except to a loopback address. Its host must be listed in `TILEWARD_ALLOWED_HOSTS`. |
+| `TILEWARD_ALLOWED_HOSTS` | `api.tileward.com` | Host names an organization allows the guard to use, comma-separated, with no scheme or port. Once set, it replaces the default, so the hosted gateway is refused unless it is listed too. See [Point the guard at your own gateway](#point-the-guard-at-your-own-gateway). |
 | `TILEWARD_TIMEOUT` | `5` | Seconds, greater than 0 and at most 14. Keep it well under the hook's own `timeout`. Empty, unparseable or out of range falls back to the default rather than raising. |
-| `TILEWARD_FAIL_OPEN` | `0` | `1` allows a prompt when Tileward cannot be reached. |
+| `TILEWARD_FAIL_OPEN` | `0` | `1` allows a prompt when Tileward cannot be reached. It never allows a prompt whose `TILEWARD_API` was refused. |
 | `TILEWARD_ACTOR` | the OS username | Who to attribute this machine's checks to in the audit report. `-` sends nothing. Read the section below before relying on it. |
+
+## Point the guard at your own gateway
+
+If your organization runs a Tileward gateway inside its own network, the guard can ask that gateway
+instead of the hosted one. Set both variables in managed settings, so a user cannot change them:
+
+```json
+{
+  "env": {
+    "TILEWARD_API": "https://tileward.corp.example/v1/guard",
+    "TILEWARD_ALLOWED_HOSTS": "tileward.corp.example"
+  }
+}
+```
+
+- **`TILEWARD_ALLOWED_HOSTS` replaces the default.** Once it is set, the hosted gateway is refused
+  unless you list `api.tileward.com` as well. A deployment that must send nothing to Tileward leaves
+  it out.
+- **The guard refuses rather than falling back.** It refuses when `TILEWARD_API` names a host that is
+  not listed, uses plain `http` to a host other than loopback, carries credentials in its URL, or is
+  not a valid URL. A refused prompt is blocked with the reason on stderr, and nothing is sent. It is
+  never quietly sent to the hosted gateway instead, and `TILEWARD_FAIL_OPEN=1` does not change that.
+- **Plain `http` is accepted only to loopback** (`localhost`, `127.0.0.0/8`, `::1`), for a gateway on
+  the same machine. Any other gateway must be reached over `https`.
+- **The hook must trust the gateway's certificate.** The hook uses the trust store of the Python that
+  runs it. If your gateway's certificate comes from a private certificate authority, add that authority
+  to the system trust store, or point `SSL_CERT_FILE` at a bundle that includes it. A certificate the
+  hook does not trust is an unreachable guard, and the prompt is blocked.
+- **Managed settings are the control.** A user's own shell or settings file can change these variables,
+  and a user who can change `TILEWARD_API` can point the guard at a host that always answers "allowed".
+  Keep both variables in managed settings and nowhere a user can edit them.
+
+If you use the HTTP hook from [Option A](#option-a-no-script-anywhere-typehttp), put your gateway's
+`/v1/guard/hook` address in the hook's `url`. The allowlist covers only the plugin's script, because an
+HTTP hook runs no script to check it.
+
+### Check it before rollout
+
+Run this on one machine with a key whose policy you know. Exit `0` means the gateway decided "allowed".
+Exit `2` with a `[Tileward]` reason on stderr means it refused, or the hook could not reach it.
+
+```bash
+echo '{"prompt": "hello"}' | TILEWARD_API_KEY=tw_live_... TILEWARD_API=https://tileward.corp.example/v1/guard TILEWARD_ALLOWED_HOSTS=tileward.corp.example ./plugins/tileward-guard/hooks/tileward_guard_hook.py; echo "exit $?"
+```
+
+Then point `TILEWARD_API` at `https://api.tileward.com/v1/guard` with the same allowlist. It must exit `2`
+with a reason that says the host is not in `TILEWARD_ALLOWED_HOSTS`.
+
+The command above cannot show that managed settings reach the hook. On one machine with the managed
+settings installed, send a prompt through Claude Code and confirm it arrives at your gateway, for
+example in the gateway's request log. Then check the refusal path the same way: if the managed
+settings name a host that is not on the allowlist, Claude Code must block the prompt and show the
+reason, and nothing may reach the hosted gateway.
 
 ## Who was refused: `X-Tileward-Actor`
 
@@ -340,6 +394,7 @@ Verified against the live guard, every one of these exits 2 and blocks:
 | --- | --- |
 | Off-policy prompt | blocked, with the reason |
 | `TILEWARD_API_KEY` unset | blocked |
+| `TILEWARD_API` refused: host not in `TILEWARD_ALLOWED_HOSTS`, plain `http` off loopback, invalid URL | blocked, even with `TILEWARD_FAIL_OPEN=1` |
 | Key invalid or revoked (401) | blocked |
 | No balance (402) | blocked |
 | Tileward unreachable, DNS, TLS, timeout | blocked |
@@ -371,9 +426,12 @@ like from here, and the correct answer to it is 2.
 
 ```bash
 python3 tests/exit_codes.py
+python3 tests/gateway_allowlist.py
 ```
 
-Run it after any change to either script, and if you fork one, keep the sweep with it. This is not
+`tests/gateway_allowlist.py` checks where the guard sends a prompt: a host outside the allowlist is
+refused and never replaced by the hosted gateway, a listed host is used, and plain `http` is refused
+except to loopback. Run both after any change to either script, and if you fork one, keep the sweep with it. This is not
 a hypothetical property: before the first release both scripts parsed `TILEWARD_TIMEOUT` with a bare
 `float()` at module level, outside the `try/except` around `main()`, and setting that variable to
 an empty string exited 1. An empty value arrives the ordinary way -- an `export` with nothing after

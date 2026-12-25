@@ -55,17 +55,24 @@ settings so the governed user cannot remove it. It still runs standalone. See RE
 Config (environment):
     TILEWARD_API_KEY    required. The key whose BOUND POLICY decides. A key with no policy blocks
                         nothing, so bind one in the console first (Settings -> API keys).
-    TILEWARD_API        default https://api.tileward.com/v1/guard
+    TILEWARD_API        default https://api.tileward.com/v1/guard. Must be https, except to a
+                        loopback address. Its host must be listed in TILEWARD_ALLOWED_HOSTS.
+    TILEWARD_ALLOWED_HOSTS  host names an organisation allows, comma-separated, no scheme or port.
+                        Unset means api.tileward.com only. Once set it replaces that default.
+                        A TILEWARD_API naming any other host is refused, never replaced.
     TILEWARD_TIMEOUT    seconds, default 5. Keep it well under the hook's own timeout.
-    TILEWARD_FAIL_OPEN  1 = allow when the guard is unreachable. Default 0 = block.
+    TILEWARD_FAIL_OPEN  1 = allow when the guard is unreachable. Default 0 = block. It never
+                        turns a refused TILEWARD_API into an allow.
     TILEWARD_ACTOR      who this machine's prompts are attributed to in the audit report. Defaults
                         to the OS username; `-` sends nothing. It is a CLAIM, not proof: see below.
 """
 from __future__ import annotations
 
 import getpass
+import ipaddress
 import json
 import os
+import re
 import ssl
 import sys
 import urllib.error
@@ -81,45 +88,92 @@ import urllib.request
 _DEFAULT_CTX = ssl.create_default_context()
 
 # ---------------------------------------------------------------------------
-# API URL validation.  TILEWARD_API must be HTTPS and point at a known
-# Tileward hostname, so that an attacker who can set env vars cannot
-# redirect the guard check to a local Redis instance, the AWS metadata
-# endpoint, or a cleartext proxy.
+# Where the guard may be asked. Only the hosted gateway is allowed by default. An organisation that
+# runs its own gateway names the host in TILEWARD_ALLOWED_HOSTS (comma-separated host names, no
+# scheme, no port) and points TILEWARD_API at it. The list replaces the default, so once it is set
+# the hosted gateway is refused too unless it is listed. Set both in managed settings: a value a
+# user can change is a value that can point the guard at a host that always answers "allowed".
+#
+# A TILEWARD_API naming a host outside the list is REFUSED. The prompt is blocked, and it is never
+# quietly sent to the hosted gateway instead. Plain http is refused too, except to loopback.
+#
+# This runs at import time, outside the try/except around main(), and must not raise: an exception
+# here exits 1, which Claude Code reads as a non-blocking error. So it returns a refusal, and main()
+# turns that into a block.
 # ---------------------------------------------------------------------------
-_ALLOWED_HOSTS = ("api.tileward.com",)
+HOSTED_API = "https://api.tileward.com/v1/guard"
+HOSTED_HOST = "api.tileward.com"
+_HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 
-def _validate_api(url: str) -> str:
-    """Return *url* if it is a safe HTTPS endpoint; otherwise fall back to default.
 
-    A guard that talks to the wrong host is a silent allow: the real guard
-    never answers, and the script exits 2 (block) on a network error, which
-    is correct for the *real* guard but means the policy check was never
-    performed.  Better to fall back to the known-good default than to crash
-    at import time (which would exit 1 — the silent-allow trap).
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
-    This runs at module-level import time, so it cannot call `block()` which
-    is defined later.  A bad URL falls back to the known-good default.
+
+def _parse_allowed(raw: str) -> frozenset[str]:
+    """Host names from TILEWARD_ALLOWED_HOSTS. Raises ValueError naming the first entry that is not one."""
+    hosts: set[str] = set()
+    for item in raw.split(","):
+        entry = item.strip().lower()
+        if not entry:
+            continue
+        literal = entry[1:-1] if entry.startswith("[") and entry.endswith("]") else entry
+        if ":" in literal:
+            try:
+                ipaddress.ip_address(literal)
+            except ValueError:
+                raise ValueError(f"lists {item.strip()!r}, which is not a host name") from None
+            hosts.add(literal)
+        elif _HOST_NAME.fullmatch(literal):
+            hosts.add(literal)
+        else:
+            raise ValueError(f"lists {item.strip()!r}, which is not a host name")
+    return frozenset(hosts)
+
+
+def _settle_endpoint(api: str, allowed_raw: str) -> tuple[str, str]:
+    """Return (url, refusal). The prompt goes to url only when refusal is empty.
+
+    Never raises. A refusal is a policy answer, not an outage, so main() blocks on it whatever
+    TILEWARD_FAIL_OPEN says: an unreachable guard may be allowed, a guard we were told not to use
+    may not.
     """
     try:
-        parsed = urllib.parse.urlparse(url)
-        hostname = parsed.hostname or ""
+        allowed = _parse_allowed(allowed_raw) if allowed_raw else frozenset({HOSTED_HOST})
+    except ValueError as e:
+        return "", f"TILEWARD_ALLOWED_HOSTS {e}. Refusing every prompt until it is fixed."
+    if not allowed:
+        return "", "TILEWARD_ALLOWED_HOSTS lists no host names. Refusing every prompt until it is fixed."
+    url = api or HOSTED_API
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        _port = parts.port  # ValueError when the port is not a number or is out of range
     except ValueError:
-        # urlparse raises on a malformed bracketed host (`https://[`, `https://[::1`). This runs
-        # outside the try/except around main(), so the exception would escape as a traceback and
-        # exit 1, which Claude Code reads as a non-blocking error: the prompt would run. An address
-        # we cannot parse is an address we cannot use, so it gets the same answer as the two below.
-        return "https://api.tileward.com/v1/guard"
-    if parsed.scheme != "https":
-        # Cleartext URL — fall back to the known-good default rather than
-        # crashing.  The operator will notice the guard blocking and can
-        # set TILEWARD_API correctly.
-        return "https://api.tileward.com/v1/guard"
-    if hostname not in _ALLOWED_HOSTS:
-        # Unknown host — fall back to the known-good default.
-        return "https://api.tileward.com/v1/guard"
-    return url
+        return "", "TILEWARD_API is not a valid URL. Refusing every prompt until it is fixed."
+    if "@" in parts.netloc:
+        return "", "TILEWARD_API carries credentials in its URL. Refusing every prompt until it is fixed."
+    if parts.scheme == "http":
+        if not _is_loopback(host):
+            return "", (f"TILEWARD_API uses plain http to {host or 'no host'}. Use https, or a loopback "
+                        "address (localhost, 127.0.0.0/8 or ::1) for a gateway on this machine.")
+    elif parts.scheme != "https":
+        return "", "TILEWARD_API must be an https URL. Refusing every prompt until it is fixed."
+    if host not in allowed:
+        return "", (f"TILEWARD_API names {host or 'no host'}, which is not in TILEWARD_ALLOWED_HOSTS. "
+                    "Nothing was sent.")
+    return url, ""
 
-API = _validate_api(os.environ.get("TILEWARD_API", "https://api.tileward.com/v1/guard"))
+
+API, API_REFUSAL = _settle_endpoint(
+    os.environ.get("TILEWARD_API", "").strip(),
+    os.environ.get("TILEWARD_ALLOWED_HOSTS", "").strip(),
+)
 KEY = os.environ.get("TILEWARD_API_KEY", "").strip()
 DEFAULT_TIMEOUT = 5.0
 # Ceiling on TILEWARD_TIMEOUT. hooks.json grants this script 15s; a value at or above that lets
@@ -217,6 +271,9 @@ def extract_prompt(event: dict) -> str:
 
 
 def main() -> None:
+    if API_REFUSAL:
+        # Refused before anything is read or sent. TILEWARD_FAIL_OPEN does not reach this path.
+        block(API_REFUSAL)
     if not KEY:
         # Misconfiguration is a blocking condition, not a warning: an unconfigured gate that allows
         # is worse than no gate, because it looks like one.
